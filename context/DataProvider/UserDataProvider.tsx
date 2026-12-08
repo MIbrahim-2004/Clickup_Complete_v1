@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { getCurrentUser } from "@/lib/supabase/auth";
 
 interface UserContextProps {
   userId: string;
@@ -24,9 +25,8 @@ export const UserProvider: React.FC<{ children: React.ReactNode }> = ({
       setUserId(id ?? "");
     };
 
-    supabase.auth
-      .getUser()
-      .then(({ data }) => applyUser(data.user?.id ?? null))
+    getCurrentUser()
+      .then((user) => applyUser(user?.id ?? null))
       .catch(() => applyUser(null));
 
     const {

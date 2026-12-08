@@ -1,5 +1,10 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  MARKETING_ALIASES,
+  MARKETING_ROUTES,
+  normalizeMarketingPath,
+} from "@/lib/marketing-routes";
 
 const PUBLIC_PATH_PREFIXES = [
   "/auth/",
@@ -9,23 +14,36 @@ const PUBLIC_PATH_PREFIXES = [
   "/f/",
   "/share/",
   "/_next/",
+  "/assets/",
   "/favicon.ico",
   "/img/",
   "/icons/",
   "/public/",
 ];
 
+const WORKSPACE_UUID_PREFIX =
+  /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/|$)/i;
 const WORKSPACE_ROUTE =
   /^\/[^/]+\/(dashboards|docs|goals|home|inbox|pulse|timesheets|whiteboards|setting|l|o|f|chat|meetings|syncup|sprints|forms|automations|templates|clips|ai|mindmaps|people|sheets|planner|teams|more|labs|apps|upgrade|posts|skills|artifacts|replies|assigned|all-tasks|my-tasks|trash|import)(\/|$)/i;
 const TASK_ROUTE = /^\/t(\/|$)/i;
 const LEGACY_PROTECTED_ROUTE = /^\/(home|settings?|lists?|tasks?)(\/|$)/i;
 
-function isPublicPath(pathname: string) {
+function isPublicBackendPath(pathname: string) {
   return (
-    pathname === "/" ||
+    pathname === "/login" ||
+    pathname === "/signup" ||
     pathname === "/auth/callback" ||
     pathname === "/auth/confirm" ||
+    pathname === "/auth/logout" ||
     PUBLIC_PATH_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+  );
+}
+
+function isMarketingExcludedPath(pathname: string) {
+  return (
+    isPublicBackendPath(pathname) ||
+    WORKSPACE_UUID_PREFIX.test(pathname) ||
+    TASK_ROUTE.test(pathname)
   );
 }
 
@@ -43,19 +61,36 @@ function safeNextDestination(value: string | null) {
   return value;
 }
 
-function sameOriginRedirect(
-  request: NextRequest,
-  destination: string,
-  sourceCookies: ReturnType<NextResponse["cookies"]["getAll"]>
-) {
+function resolveOriginBase(request: NextRequest) {
   const host =
-    request.headers.get("x-forwarded-host") || request.headers.get("host");
+    request.headers.get("host") || request.headers.get("x-forwarded-host");
   const proto =
     request.headers.get("x-forwarded-proto") ||
     request.nextUrl.protocol.replace(/:$/, "") ||
     "http";
-  const base = host ? `${proto}://${host}` : request.nextUrl.origin;
-  const response = NextResponse.redirect(new URL(destination, base));
+  return host ? `${proto}://${host}` : request.nextUrl.origin;
+}
+
+function sameOriginRedirect(
+  request: NextRequest,
+  destination: string,
+  sourceCookies: ReturnType<NextResponse["cookies"]["getAll"]>,
+  status = 307
+) {
+  const base = resolveOriginBase(request);
+  const response = NextResponse.redirect(new URL(destination, base), status);
+  sourceCookies.forEach((c) => response.cookies.set(c));
+  return response;
+}
+
+function rewriteWithCookies(
+  request: NextRequest,
+  targetPath: string,
+  sourceCookies: ReturnType<NextResponse["cookies"]["getAll"]>
+) {
+  const url = request.nextUrl.clone();
+  url.pathname = targetPath;
+  const response = NextResponse.rewrite(url);
   sourceCookies.forEach((c) => response.cookies.set(c));
   return response;
 }
@@ -63,15 +98,42 @@ function sameOriginRedirect(
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Token-authenticated REST API and static error route do not need cookie auth refresh.
-  if (pathname.startsWith("/api/v1/") || pathname === "/auth/error") {
+  // Token-authenticated REST API, static assets, logout, and error route bypass cookie refresh.
+  if (
+    pathname.startsWith("/api/v1/") ||
+    pathname.startsWith("/api/marketing-render") ||
+    pathname.startsWith("/assets/") ||
+    pathname === "/auth/error" ||
+    pathname === "/auth/logout"
+  ) {
     return NextResponse.next();
+  }
+
+  const isRscRequest =
+    request.headers.get("rsc") === "1" ||
+    request.headers.get("next-router-prefetch") === "1" ||
+    request.nextUrl.searchParams.has("_rsc");
+
+  // Handle non-root marketing aliases & sub-pages BEFORE App Router matching
+  // (guarantees zero collision with app/(dashboard)/[id]).
+  if (!isRscRequest && pathname !== "/" && !isMarketingExcludedPath(pathname)) {
+    const normalized = normalizeMarketingPath(pathname);
+    const aliasTarget = MARKETING_ALIASES.get(normalized);
+    if (aliasTarget) {
+      return sameOriginRedirect(request, aliasTarget, [], 302);
+    }
+    if (MARKETING_ROUTES.has(normalized)) {
+      return rewriteWithCookies(request, `/api/marketing-render${normalized}`, []);
+    }
   }
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
   if (!url || !key) {
+    if (pathname === "/" && !isRscRequest) {
+      return rewriteWithCookies(request, "/api/marketing-render", []);
+    }
     if (isProtectedPath(pathname)) {
       return NextResponse.redirect(new URL("/login", request.url));
     }
@@ -110,13 +172,22 @@ export async function middleware(request: NextRequest) {
   }
   const user = data.user;
 
-  // Redirect already-authenticated users away from /login and /signup on document navigations.
-  // (Root "/" is handled dynamically by app/page.tsx using native relative Next.js redirect().)
-  const isRscRequest =
-    request.headers.get("rsc") === "1" ||
-    request.headers.get("next-router-prefetch") === "1" ||
-    request.nextUrl.searchParams.has("_rsc");
+  // Root "/":
+  // - Unauthenticated OR explicit ?marketing=1 -> serve marketing homepage directly (HTTP 200).
+  // - Authenticated (without ?marketing=1) -> pass through to app/page.tsx for relative workspace redirect.
+  if (pathname === "/" && !isRscRequest) {
+    const forceMarketing = request.nextUrl.searchParams.get("marketing") === "1";
+    if (!user || forceMarketing) {
+      return rewriteWithCookies(
+        request,
+        "/api/marketing-render",
+        supabaseResponse.cookies.getAll()
+      );
+    }
+    return supabaseResponse;
+  }
 
+  // Redirect already-authenticated users away from /login and /signup on document navigations.
   if (user && !isRscRequest && (pathname === "/login" || pathname === "/signup")) {
     const next = safeNextDestination(request.nextUrl.searchParams.get("next"));
     if (next && next !== "/login" && next !== "/signup") {
@@ -149,17 +220,14 @@ export async function middleware(request: NextRequest) {
     }
   }
 
-  if (isPublicPath(pathname)) {
+  if (pathname === "/" || isPublicBackendPath(pathname)) {
     return supabaseResponse;
   }
 
   if (isProtectedPath(pathname) && !user) {
-    const redirectUrl = request.nextUrl.clone();
-    redirectUrl.pathname = "/login";
-    redirectUrl.search = "";
     const next = safeNextDestination(`${pathname}${request.nextUrl.search}`);
-    if (next) redirectUrl.searchParams.set("next", next);
-    return NextResponse.redirect(redirectUrl);
+    const dest = next ? `/login?next=${encodeURIComponent(next)}` : "/login";
+    return sameOriginRedirect(request, dest, supabaseResponse.cookies.getAll());
   }
 
   return supabaseResponse;
@@ -167,6 +235,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    "/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff|woff2|ttf)$).*)",
+    "/((?!_next/static|_next/image|assets/|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|woff|woff2|ttf)$).*)",
   ],
 };

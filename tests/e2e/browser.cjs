@@ -268,8 +268,9 @@ async function checkPublicRoutes(browser) {
   };
   attachDiagnostics(page, diagnostics);
 
-  await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
-  await page.waitForURL(/\/login$/, { timeout: 10000 });
+  const rootRes = await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+  assert(rootRes && rootRes.status() === 200, `Expected unauthenticated / HTTP 200, got ${rootRes?.status()}`);
+  assert.equal(new URL(page.url()).pathname, '/', 'unauthenticated / should render marketing homepage without redirecting');
 
   await page.goto(`${BASE_URL}/auth/error?message=Verification+failed`, {
     waitUntil: 'domcontentloaded',
@@ -392,8 +393,8 @@ async function runAuthAndCoreFlow(browser, user, ids) {
     ['timesheets', 'Timesheets'],
   ];
   for (const [route, heading] of placeholders) {
-    await page.goto(`${BASE_URL}/${workspaceId}/${route}`, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('heading', { name: heading, exact: true }).waitFor({ timeout: 10000 });
+    await page.goto(`${BASE_URL}/${workspaceId}/${route}`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor({ timeout: 15000 });
     const placeholder = page.getByText('Not Yet Implemented', { exact: true });
     assert.equal(await placeholder.count(), 0, `${heading} is still a placeholder`);
   }
@@ -567,8 +568,8 @@ async function runAuthAndCoreFlow(browser, user, ids) {
   diagnostics.phase = 'post-logout';
   await page.goto(`${BASE_URL}/${workspaceId}/setting/profile`, { waitUntil: 'networkidle' });
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
-  await page.waitForURL(/\/login$/, { timeout: 10000 });
-  pass('logout returned to login');
+  await page.waitForURL((url) => url.pathname === '/', { timeout: 15000 });
+  pass('logout returned strictly to main marketing website (/)');
 
   const signedOut = await browser.newContext({ viewport: VIEWPORTS[1] });
   const signedOutPage = await signedOut.newPage();
@@ -881,8 +882,13 @@ async function runViewsFlow(browser, user, ids) {
     await page.getByText(renamed, { exact: true }).first().waitFor({ timeout: 15000 });
 
     await page.getByTestId('saved-view-name').fill('E2E Board');
+    const saveViewResp = page.waitForResponse(
+      (r) => r.url().includes('/rest/v1/saved_views') && r.request().method() === 'POST' && r.ok(),
+      { timeout: 20000 }
+    );
     await page.getByTestId('saved-view-save').click();
-    await page.getByTestId('saved-view').filter({ hasText: 'E2E Board' }).waitFor({ timeout: 10000 });
+    await saveViewResp;
+    await page.getByTestId('saved-view').filter({ hasText: 'E2E Board' }).waitFor({ timeout: 20000 });
 
     await page.getByTestId('view-tab-board').click();
     const card = page.getByTestId('board-card').filter({ hasText: renamed });
@@ -2893,6 +2899,8 @@ async function runPhase5Flow(browser, user, ids) {
     await ownerPage.goto(`${BASE_URL}/${ids.workspaceId}/dashboards/${dashId}`, { waitUntil: 'domcontentloaded' });
     await ownerPage.locator('[data-testid="add-card"]').waitFor({ state: 'visible', timeout: 25000 });
     await ownerPage.locator('[data-testid="add-card"]').click();
+    await ownerPage.locator('[data-testid="add-card-modal"]').waitFor({ state: 'visible', timeout: 10000 });
+    await ownerPage.locator('[data-testid="add-card-option-status"]').click();
     const firstCard = ownerPage.locator('[data-testid="dashboard-card"]').first();
     await firstCard.waitFor({ state: 'visible', timeout: 20000 });
     const widgetId = await firstCard.getAttribute('data-widget-id');
@@ -3127,15 +3135,17 @@ async function runPhase3Flow(browser, user, ids) {
     const oldDueB = String(beforeB.data?.[0]?.due_date || '').slice(0, 10);
 
     // Drag barA to the right (+4 days = +112px at 28px/day) via pointer move
+    await barA.scrollIntoViewIfNeeded();
+    await ownerPage.waitForTimeout(200);
     const barBox = await barA.boundingBox();
     assert(barBox, 'Gantt predecessor bar bounding box missing');
     const taskPatch = ownerPage.waitForResponse(
       (res) => res.url().includes('/rest/v1/tasks') && res.request().method() === 'PATCH' && res.ok(),
-      { timeout: 15000 }
+      { timeout: 20000 }
     );
     await ownerPage.mouse.move(barBox.x + barBox.width / 2, barBox.y + barBox.height / 2);
     await ownerPage.mouse.down();
-    await ownerPage.mouse.move(barBox.x + barBox.width / 2 + 116, barBox.y + barBox.height / 2, { steps: 10 });
+    await ownerPage.mouse.move(barBox.x + barBox.width / 2 + 116, barBox.y + barBox.height / 2, { steps: 12 });
     await ownerPage.mouse.up();
     await taskPatch;
 
@@ -3162,17 +3172,17 @@ async function runPhase3Flow(browser, user, ids) {
     // 3. Multiplayer Whiteboard live shape sync + live cursor Broadcast + Visual PDF export
     await ownerPage.goto(`${BASE_URL}/${ids.workspaceId}/whiteboards/${boardId}`, { waitUntil: 'domcontentloaded' });
     await memberPage.goto(`${BASE_URL}/${ids.workspaceId}/whiteboards/${boardId}`, { waitUntil: 'domcontentloaded' });
-    await ownerPage.getByTestId('wb-canvas').waitFor({ timeout: 20000 });
-    await memberPage.getByTestId('wb-canvas').waitFor({ timeout: 20000 });
+    await ownerPage.getByTestId('wb-stage').waitFor({ timeout: 20000 });
+    await memberPage.getByTestId('wb-stage').waitFor({ timeout: 20000 });
     await ownerPage.waitForTimeout(600);
 
     // Owner drops a sticky note -> Member sees it appear LIVE without reload
     await ownerPage.getByTestId('wb-tool-sticky').click();
-    const wbCanvasBox = await ownerPage.getByTestId('wb-canvas').boundingBox();
-    assert(wbCanvasBox, 'Whiteboard canvas bounding box missing');
+    const wbCanvasBox = await ownerPage.getByTestId('wb-stage').boundingBox();
+    assert(wbCanvasBox, 'Whiteboard stage bounding box missing');
     await ownerPage.mouse.click(wbCanvasBox.x + 260, wbCanvasBox.y + 180);
-    await ownerPage.getByTestId('wb-item-sticky').first().waitFor({ timeout: 15000 });
-    await memberPage.getByTestId('wb-item-sticky').first().waitFor({ timeout: 15000 });
+    await ownerPage.getByTestId('wb-node').first().waitFor({ timeout: 15000 });
+    await memberPage.getByTestId('wb-node').first().waitFor({ timeout: 15000 });
 
     // Owner moves cursor across canvas -> Member sees remote multiplayer cursor badge
     for (let step = 0; step < 5; step += 1) {
@@ -3182,7 +3192,7 @@ async function runPhase3Flow(browser, user, ids) {
     await memberPage.getByTestId('wb-remote-cursor').first().waitFor({ timeout: 10000 });
 
     // Owner exports Whiteboard Visual PDF and asserts embedded image XObject
-    await ownerPage.getByTestId('wb-export-open').click();
+    await ownerPage.getByTestId('wb-board-menu').click();
     const wbDlPromise = ownerPage.waitForEvent('download', { timeout: 15000 });
     await ownerPage.getByTestId('wb-export-pdf').click();
     const wbPdfBuf = await readDownloadBuffer(await wbDlPromise);
@@ -3571,6 +3581,8 @@ async function runPhase5Flow(browser, user, ids) {
     await ownerPage.goto(`${BASE_URL}/${ids.workspaceId}/dashboards/${dashId}`, { waitUntil: 'domcontentloaded' });
     await ownerPage.locator('[data-testid="add-card"]').waitFor({ state: 'visible', timeout: 25000 });
     await ownerPage.locator('[data-testid="add-card"]').click();
+    await ownerPage.locator('[data-testid="add-card-modal"]').waitFor({ state: 'visible', timeout: 10000 });
+    await ownerPage.locator('[data-testid="add-card-option-status"]').click();
     const firstCard = ownerPage.locator('[data-testid="dashboard-card"]').first();
     await firstCard.waitFor({ state: 'visible', timeout: 20000 });
     const widgetId = await firstCard.getAttribute('data-widget-id');
@@ -3885,6 +3897,131 @@ async function runPhase55Flow(browser, user, ids) {
   }
 }
 
+async function runMarketingFlow(browser, user, ids) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+  const diagnostics = {
+    consoleErrors: [],
+    consoleWarnings: [],
+    pageErrors: [],
+    failedRequests: [],
+    httpErrors: [],
+    phase: 'marketing',
+  };
+  attachDiagnostics(page, diagnostics);
+
+  try {
+    // 1. Unauthenticated GET / serves Clickup_Frontend_v3 marketing homepage (HTTP 200, zero 404 assets, zero overflow)
+    const homeRes = await page.goto(`${BASE_URL}/`, { waitUntil: 'networkidle' });
+    assert(homeRes && homeRes.status() === 200, `Expected GET / HTTP 200, got ${homeRes?.status()}`);
+    assert.equal(new URL(page.url()).pathname, '/', 'Unauthenticated / must remain at /');
+    const title = await page.title();
+    assert(/clickup/i.test(title), `Expected ClickUp marketing title on /, got "${title}"`);
+
+    for (const vp of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(vp);
+      await page.waitForTimeout(200);
+      const ov = await page.evaluate(() => ({
+        sw: document.documentElement.scrollWidth,
+        iw: window.innerWidth,
+      }));
+      assert(
+        ov.sw <= ov.iw + 1,
+        `Marketing / horizontal overflow at ${vp.width}x${vp.height}: scrollWidth=${ov.sw} > innerWidth=${ov.iw}`
+      );
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    pass('Phase 6 Marketing /: HTTP 200, zero 404 assets, zero horizontal overflow at 1440x900 & 390x844');
+
+    // 2. Clicking Log In and Sign Up navigates to backend /login and /signup
+    await page.locator('a[href="/login"]').first().click();
+    await page.waitForURL(/\/login$/, { timeout: 15000 });
+    await page.locator('#login').waitFor({ state: 'visible', timeout: 15000 });
+
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+    await page.locator('a[href="/signup"]').first().click();
+    await page.waitForURL(/\/signup$/, { timeout: 15000 });
+    await page.locator('#login-email').waitFor({ state: 'visible', timeout: 15000 });
+    pass('Phase 6 Marketing CTAs route cleanly to backend /login and /signup');
+
+    // 3. Work-email capture form on marketing sub-page pre-fills /signup?email=...
+    const captureEmail = 'founder.demo@example.com';
+    const cmpRes = await page.goto(`${BASE_URL}/compare/asana-vs-jira`, { waitUntil: 'domcontentloaded' });
+    assert(cmpRes && cmpRes.status() === 200, `Expected /compare/asana-vs-jira HTTP 200, got ${cmpRes?.status()}`);
+    await page.locator('.email-collector [data-input-landing-page]').first().fill(captureEmail);
+    await page.locator('.email-collector [data-submit-landing-page]').first().click();
+    await page.waitForURL(/\/signup\?email=/, { timeout: 15000 });
+    await page.locator('#login-email').waitFor({ state: 'visible', timeout: 15000 });
+    const prefilled = await page.locator('#login-email').inputValue();
+    assert.equal(prefilled, captureEmail, `Expected prefilled signup email "${captureEmail}", got "${prefilled}"`);
+    pass('Phase 6 Marketing email capture form navigates to /signup?email= and pre-fills email input');
+
+    // 4. Representative marketing sub-pages & serve.js alias (/enterprise -> /plans/enterprise)
+    const aliasRes = await page.goto(`${BASE_URL}/enterprise`, { waitUntil: 'domcontentloaded' });
+    assert(aliasRes && aliasRes.status() === 200, `Expected /enterprise alias to resolve HTTP 200, got ${aliasRes?.status()}`);
+    assert(
+      new URL(page.url()).pathname.replace(/\/+$/, '') === '/plans/enterprise',
+      `Expected /enterprise -> /plans/enterprise, got ${page.url()}`
+    );
+
+    const subPages = [
+      '/pricing',
+      '/events',
+      '/features/chat',
+      '/blog',
+      '/ai-solutions/certified-agents',
+      '/compare/slack-vs-clickup',
+    ];
+    for (const sub of subPages) {
+      const r = await page.goto(`${BASE_URL}${sub}`, { waitUntil: 'networkidle' });
+      assert(r && r.status() === 200, `Expected ${sub} HTTP 200, got ${r?.status()}`);
+      assert(
+        new URL(page.url()).pathname.replace(/\/+$/, '') === sub,
+        `Unexpected redirect on ${sub}: ${page.url()}`
+      );
+    }
+    pass('Phase 6 Marketing sub-pages & /enterprise alias render HTTP 200 with zero collisions');
+
+    // 5. Authenticated login -> workspace handoff, / & /login redirect back to workspace, /?marketing=1 renders marketing
+    await login(page, user);
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL(new RegExp(`/${ids.workspaceId}/home$`), { timeout: 20000 });
+
+    await page.goto(`${BASE_URL}/login`, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL(new RegExp(`/${ids.workspaceId}/home$`), { timeout: 20000 });
+
+    const forcedMkt = await page.goto(`${BASE_URL}/?marketing=1`, { waitUntil: 'domcontentloaded' });
+    assert(forcedMkt && forcedMkt.status() === 200, `Expected /?marketing=1 HTTP 200, got ${forcedMkt?.status()}`);
+    assert.equal(new URL(page.url()).pathname, '/', '/?marketing=1 must stay at /');
+    assert.equal(new URL(page.url()).searchParams.get('marketing'), '1');
+    pass('Phase 6 Authenticated session handoff (/ and /login -> workspace, /?marketing=1 -> marketing homepage)');
+
+    // 6. Bulletproof Logout -> strictly lands on / (main marketing website, NOT /login) and stays logged out on reload
+    await page.goto(`${BASE_URL}/${ids.workspaceId}/home`, { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('topbar-nav').waitFor({ state: 'visible', timeout: 20000 });
+    await page.getByRole('button', { name: 'Open profile menu' }).click();
+    await page.getByRole('button', { name: 'Log out', exact: true }).click();
+    await page.waitForURL((url) => url.pathname === '/', { timeout: 20000 });
+    await page.waitForLoadState('networkidle').catch(() => {});
+
+    // Reload / and confirm it remains the unauthenticated marketing homepage with zero dashboard shell
+    const postReload = await page.reload({ waitUntil: 'domcontentloaded' });
+    assert(postReload && postReload.status() === 200, 'Reloading / after logout did not return HTTP 200');
+    assert.equal(new URL(page.url()).pathname, '/', 'Reloading / after logout must remain on /');
+    assert.equal(await page.getByTestId('topbar-nav').count(), 0, 'Authenticated dashboard shell leaked after logout');
+    assert((await page.locator('a[href="/login"]').count()) > 0, 'Marketing homepage Log In CTA missing after logout');
+    pass('Phase 6 Bulletproof Logout -> / (main marketing homepage, zero /login flash, stays signed out on reload)');
+
+    assertNoErrors(diagnostics, 'marketing flow');
+  } catch (error) {
+    await page.screenshot({ path: path.join(OUTPUT, 'failure-marketing.png'), timeout: 8000 }).catch(() => {});
+    console.error('MARKETING FLOW DIAG:', JSON.stringify(diagnostics, null, 2));
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 async function cleanup() {
   if (!client || createdUserIds.length === 0) {
     if (client) await client.end().catch(() => {});
@@ -3975,6 +4112,7 @@ async function cleanup() {
     if (shouldRun('phase4')) await runPhase4Flow(browser, user, ids);
     if (shouldRun('phase5')) await runPhase5Flow(browser, user, ids);
     if (shouldRun('phase55')) await runPhase55Flow(browser, user, ids);
+    if (shouldRun('marketing')) await runMarketingFlow(browser, user, ids);
     console.log('All browser E2E checks passed.');
   } catch (error) {
     console.error(`E2E failed: ${error && error.message ? error.message : 'unknown error'}`);

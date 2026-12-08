@@ -4,15 +4,14 @@ import { useMutation } from "@tanstack/react-query";
 import React, { useState } from "react";
 import { useUser } from "@/context/DataProvider/UserDataProvider";
 import { createClient } from "@/lib/supabase/client";
-import { clearCurrentUserCache, friendlyErrorMessage } from "@/lib/supabase/auth";
-import { useRouter } from "next/navigation";
+import { clearCurrentUserCache, friendlyErrorMessage, waitForInFlightUser } from "@/lib/supabase/auth";
+import { clearClientWorkspaceCaches, markLoggingOut } from "@/lib/supabase/logoutState";
 import { saveUserPreferences } from "@/lib/supabase/phase5";
 import { useSettingsPreferences } from "../SettingPreview";
 
 const SettingSaveButton = () => {
   const { getValues, resetField } = useUserProfileForm();
   const { userId } = useUser();
-  const router = useRouter();
   const prefsCtx = useSettingsPreferences();
   const [statusMessage, setStatusMessage] = useState("");
 
@@ -43,9 +42,17 @@ const SettingSaveButton = () => {
           if (message.includes("reauthentication") || message.includes("recent login")) {
             setStatusMessage("Please sign in again before changing your password.");
             setTimeout(async () => {
+              markLoggingOut();
+              await waitForInFlightUser();
               clearCurrentUserCache();
-              await supabase.auth.signOut();
-              router.push("/login");
+              clearClientWorkspaceCaches();
+              await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+              await fetch("/auth/logout", {
+                method: "POST",
+                cache: "no-store",
+                credentials: "same-origin",
+              }).catch(() => undefined);
+              window.location.replace("/");
             }, 2000);
             return;
           }

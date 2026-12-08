@@ -1,9 +1,11 @@
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "./client";
+import { isLoggingOut } from "./logoutState";
 
 const USER_CACHE_TTL_MS = 5000;
 let cachedUser: { user: User; expiresAt: number } | null = null;
 let inFlightUser: Promise<User | null> | null = null;
+const activeAuthRequests = new Set<Promise<User | null>>();
 let authListenerBound = false;
 
 function ensureAuthCacheListener() {
@@ -21,6 +23,14 @@ function ensureAuthCacheListener() {
 export function clearCurrentUserCache() {
   cachedUser = null;
   inFlightUser = null;
+}
+
+export async function waitForInFlightUser(timeoutMs = 1500): Promise<void> {
+  if (activeAuthRequests.size === 0) return;
+  await Promise.race([
+    Promise.allSettled(Array.from(activeAuthRequests)).then(() => undefined),
+    new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+  ]);
 }
 
 export type BootstrapResult = {
@@ -42,44 +52,73 @@ export function friendlyErrorMessage(error: unknown): string {
 }
 
 export async function getCurrentUser(): Promise<User | null> {
+  if (typeof window !== "undefined" && isLoggingOut()) {
+    return null;
+  }
   ensureAuthCacheListener();
-  const supabase = createClient();
   if (typeof window !== "undefined" && cachedUser && Date.now() < cachedUser.expiresAt) {
-    const { data: sessionData } = await supabase.auth.getSession();
-    if (sessionData.session?.user?.id === cachedUser.user.id) {
-      return cachedUser.user;
-    }
-    cachedUser = null;
+    return cachedUser.user;
   }
   if (typeof window !== "undefined" && inFlightUser) {
     return inFlightUser;
   }
-  const pending = supabase.auth
-    .getUser()
-    .then(({ data, error }) => {
-      if (error) {
+
+  const supabase = createClient();
+  const pending: Promise<User | null> = (async () => {
+    if (typeof window !== "undefined") {
+      if (isLoggingOut()) return null;
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (!sessionData.session || isLoggingOut()) {
         cachedUser = null;
-        if (
-          error.name === "AuthSessionMissingError" ||
-          error.status === 400 ||
-          error.status === 401
-        ) {
-          return null;
-        }
-        throw new Error(friendlyErrorMessage(error));
+        return null;
       }
-      if (data.user && typeof window !== "undefined") {
-        cachedUser = { user: data.user, expiresAt: Date.now() + USER_CACHE_TTL_MS };
+    }
+
+    const { data, error } = await supabase.auth.getUser();
+    if (
+      !data.user &&
+      error &&
+      !isLoggingOut() &&
+      (error.name === "AuthRetryableFetchError" ||
+        (typeof error.status === "number" && error.status >= 500))
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (isLoggingOut()) return null;
+      const retried = await supabase.auth.getUser();
+      if (retried.data.user && typeof window !== "undefined" && !isLoggingOut()) {
+        cachedUser = { user: retried.data.user, expiresAt: Date.now() + USER_CACHE_TTL_MS };
       } else {
         cachedUser = null;
       }
-      return data.user ?? null;
-    })
-    .finally(() => {
-      if (inFlightUser === pending) inFlightUser = null;
-    });
+      return retried.data.user ?? null;
+    }
+    if (error) {
+      cachedUser = null;
+      if (
+        error.name === "AuthSessionMissingError" ||
+        error.status === 400 ||
+        error.status === 401 ||
+        error.status === 403
+      ) {
+        return null;
+      }
+      throw new Error(friendlyErrorMessage(error));
+    }
+    if (data.user && typeof window !== "undefined" && !isLoggingOut()) {
+      cachedUser = { user: data.user, expiresAt: Date.now() + USER_CACHE_TTL_MS };
+    } else {
+      cachedUser = null;
+    }
+    return data.user ?? null;
+  })().finally(() => {
+    activeAuthRequests.delete(pending);
+    if (inFlightUser === pending) inFlightUser = null;
+  });
 
-  if (typeof window !== "undefined") inFlightUser = pending;
+  if (typeof window !== "undefined") {
+    inFlightUser = pending;
+    activeAuthRequests.add(pending);
+  }
   return pending;
 }
 

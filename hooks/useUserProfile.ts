@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { getOwnProfile } from "@/lib/supabase/data";
-import { friendlyErrorMessage } from "@/lib/supabase/auth";
+import { friendlyErrorMessage, getCurrentUser } from "@/lib/supabase/auth";
 
 interface UserProfileData {
   signUpFullName: string;
@@ -68,9 +68,8 @@ export function useUserProfile(): UseUserProfileReturn {
       void load(userId, email);
     };
 
-    supabase.auth
-      .getUser()
-      .then(({ data }) => handle(data.user?.id ?? null, data.user?.email ?? ""))
+    getCurrentUser()
+      .then((user) => handle(user?.id ?? null, user?.email ?? ""))
       .catch(() => handle(null, ""));
 
     const {

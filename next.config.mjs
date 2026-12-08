@@ -7,6 +7,9 @@ const compiling = process.env.NEXT_BUILD_PHASE === "compile";
 
 const nextConfig = {
   productionBrowserSourceMaps: false,
+  outputFileTracingExcludes: {
+    "*": ["./marketing-pages/**/*", "./public/assets/**/*"],
+  },
   experimental: {
     cpus: 1,
     memoryBasedWorkersCount: false,

@@ -554,12 +554,12 @@ async function cleanup() {
           console.log(
             `PASS ${fileKey} (${cmp.status}, diff=${(cmp.diffRatio * 100).toFixed(2)}%)`
           );
-          await page.waitForTimeout(800);
+          await page.waitForTimeout(1200);
         }
 
         assertNoErrors(diagnostics, `${theme} ${viewport.name}`);
         await context.close();
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await new Promise((resolve) => setTimeout(resolve, 4000));
       }
     }
 

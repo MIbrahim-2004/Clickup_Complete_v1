@@ -9,7 +9,7 @@ import AuthForm from "../_components/AuthForm";
 import { useSignUpHandler } from "./_hooks/useSignUpHandler";
 import { signupSchema } from "../schemas/signupSchema";
 import { RedirectTo } from "../types/types";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 export type SignupInputs = {
   fullName: string;
@@ -25,11 +25,20 @@ const SignupPage = () => {
     register,
     handleSubmit,
     watch,
+    setValue,
     formState: { errors, isLoading, isSubmitting, isValidating },
   } = useForm<SignupInputs>({
     resolver: yupResolver(signupSchema),
     defaultValues: { fullName: "", login: "", password: "" },
   });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const prefill = new URLSearchParams(window.location.search).get("email");
+    if (prefill && prefill.trim()) {
+      setValue("login", prefill.trim(), { shouldDirty: true, shouldValidate: false });
+    }
+  }, [setValue]);
 
   const fullNameValue = watch("fullName");
   const emailValue = watch("login");

@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { bootstrapCurrentUser } from "@/lib/supabase/auth";
+import { bootstrapCurrentUser, getCurrentUser } from "@/lib/supabase/auth";
+import { clearLoggingOut, isLoggingOut } from "@/lib/supabase/logoutState";
 import { LoadingScreen } from "@/components/LoadingScreen";
 
 const WORKSPACE_ROUTE = /^\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(\/|$)/i;
@@ -52,6 +53,12 @@ export const AuthGuard = ({
       const publicRoute = isPublicRoute(currentPath);
 
       if (!userId) {
+        if (isLoggingOut()) {
+          // Logout flow is intentionally navigating to "/" (main marketing website).
+          setIsAuthorized(false);
+          setIsLoading(false);
+          return;
+        }
         if (!publicRoute) {
           setIsAuthorized(false);
           const search = typeof window !== "undefined" ? window.location.search : "";
@@ -65,6 +72,8 @@ export const AuthGuard = ({
         return;
       }
 
+      clearLoggingOut();
+
       if (WORKSPACE_ROUTE.test(currentPath) || TASK_ROUTE.test(currentPath)) {
         ensureBootstrap(userId);
       }
@@ -72,20 +81,9 @@ export const AuthGuard = ({
       setIsLoading(false);
     };
 
-    supabase.auth.getUser().then(async ({ data, error }) => {
-      if (
-        !data.user &&
-        error &&
-        (error.name === "AuthRetryableFetchError" ||
-          (typeof error.status === "number" && error.status >= 500))
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        const retried = await supabase.auth.getUser();
-        handleUser(retried.data.user?.id ?? null);
-        return;
-      }
-      handleUser(data.user?.id ?? null);
-    });
+    getCurrentUser()
+      .then((user) => handleUser(user?.id ?? null))
+      .catch(() => handleUser(null));
 
     const { data } = supabase.auth.onAuthStateChange((_event, session) => {
       handleUser(session?.user?.id ?? null);

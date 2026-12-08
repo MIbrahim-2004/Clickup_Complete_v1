@@ -1,5 +1,5 @@
 import { createClient } from "./client";
-import { friendlyErrorMessage, requireCurrentUserId } from "./auth";
+import { friendlyErrorMessage, getCurrentUser, requireCurrentUserId } from "./auth";
 import {
   legacyDateToMinutes,
   mapList,
@@ -424,9 +424,8 @@ export async function getPendingInvitationsForCurrentUser() {
 }
 
 async function getCurrentUserEmail(): Promise<string | null> {
-  const supabase = createClient();
-  const { data } = await supabase.auth.getUser();
-  return data.user?.email ?? null;
+  const user = await getCurrentUser();
+  return user?.email ?? null;
 }
 
 /* -------------------------------------------------------------------------- */
